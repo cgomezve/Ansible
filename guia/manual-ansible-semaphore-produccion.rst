@@ -1,7 +1,8 @@
+
 Manual de Producción: Ansible + Semaphore UI en Docker
 ==========================================================
 
-:Versión: 1.0 (producción)
+:Versión: 1.1 (producción corregida)
 :Fecha: 2026-12-31
 :Entorno: Rocky Linux 9
 :Propósito: Guía paso a paso para montar un servidor Ansible con GUI en producción,
@@ -158,19 +159,52 @@ El formato que espera Semaphore es JSON, con ``login``, ``passphrase`` y
    '{login: $login, passphrase: "", private_key: $key}' \
    > /opt/semaphore/secrets/ansible_ssh.json
 
-5.3 Corregir permisos
-~~~~~~~~~~~~~~~~~~~~~
+5.2.1 Verificar el formato del archivo JSON
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 
-El contenedor de Semaphore se ejecuta como UID 1001:
+El archivo debe ser un objeto JSON válido con tres campos: ``login``,
+``passphrase`` y ``private_key``. Para verificarlo:
+
+.. code-block:: bash
+
+   cat /opt/semaphore/secrets/ansible_ssh.json | jq .
+
+La salida debe mostrar el JSON formateado, con ``private_key`` conteniendo
+la clave completa (incluyendo ``-----BEGIN`` y ``-----END``). Si ``jq``
+informa un error de parseo, el archivo está mal formado y Semaphore fallará
+con ``secret must be valid json``.
+
+5.2.2 Verificar que el usuario del contenedor puede leer el archivo
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+El contenedor de Semaphore se ejecuta como UID 1001. El archivo debe ser
+legible por ese UID:
+
+.. code-block:: bash
+
+   sudo chown 1001:1001 /opt/semaphore/secrets/ansible_ssh.json
+   sudo chmod 0400 /opt/semaphore/secrets/ansible_ssh.json
+
+5.2.3 Corregir permisos del directorio de datos
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 
 .. code-block:: bash
 
    sudo chown -R 1001:1001 /opt/semaphore/data
    sudo chmod -R 755 /opt/semaphore/data
-   sudo chown 1001:1001 /opt/semaphore/secrets/ansible_ssh.json
-   sudo chmod 0400 /opt/semaphore/secrets/ansible_ssh.json
 
-5.4 Crear ``docker-compose.yml``
+5.2.4 Verificar que el archivo está montado dentro del contenedor
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+.. code-block:: bash
+
+   docker exec semaphore ls -l /var/lib/semaphore/secrets/ansible_ssh.json
+   docker exec semaphore cat /var/lib/semaphore/secrets/ansible_ssh.json | head -c 200
+
+La primera debe mostrar el archivo con permisos ``-r--------`` y propietario
+UID 1001. La segunda debe mostrar el inicio del JSON.
+
+5.3 Crear ``docker-compose.yml``
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 
 .. code-block:: yaml
@@ -191,10 +225,10 @@ El contenedor de Semaphore se ejecuta como UID 1001:
          SEMAPHORE_DB_PATH: /var/lib/semaphore
          SEMAPHORE_SECRETS_PATH: /var/lib/semaphore/secrets
          SEMAPHORE_ADMIN: admin
-         SEMAPHORE_ADMIN_PASSWORD: CambiaEstaClave123!
+         SEMAPHORE_ADMIN_PASSWORD: r00tme
          SEMAPHORE_ADMIN_NAME: "Admin"
          SEMAPHORE_ADMIN_EMAIL: admin@localhost
-         SEMAPHORE_WEB_ROOT: "http://TU_IP:3000"
+         SEMAPHORE_WEB_ROOT: "http://192.168.123.100:3000"
 
 .. note::
 
@@ -203,11 +237,19 @@ El contenedor de Semaphore se ejecuta como UID 1001:
 
 .. warning::
 
-   **Hallazgo clave**: si no se especifica ``SEMAPHORE_DB_PATH`` y no se
-   corrigen los permisos del directorio ``data``, el contenedor entra en bucle
-   de reinicio con ``panic: unable to open database file (14)``.
+   **Hallazgo clave**: si no se especifica ``SEMAPHORE_DB_PATH`` correctamente
+   y no se corrigen los permisos del directorio ``data``, el contenedor entra
+   en bucle de reinicio con ``panic: unable to open database file (14)``.
+   Asegúrate de que la variable esté escrita exactamente como
+   ``SEMAPHORE_DB_PATH`` (no ``EMAPHORE_DB_PATH``).
 
-5.5 Iniciar el servicio
+.. note::
+
+   El bloque ``ANSIBLE_SSH_KEY`` que se usó durante las pruebas del modo Env
+   ya no es necesario cuando se usa el modo File. Se puede eliminar de
+   ``docker-compose.yml`` para mantener la configuración limpia.
+
+5.4 Iniciar el servicio
 ~~~~~~~~~~~~~~~~~~~~~~~
 
 .. code-block:: bash
@@ -217,11 +259,11 @@ El contenedor de Semaphore se ejecuta como UID 1001:
 
 Esperar hasta ver ``Server is running`` y ``You are all setup Admin!``.
 
-5.6 Verificar acceso
+5.5 Verificar acceso
 ~~~~~~~~~~~~~~~~~~~~
 
-Abrir ``http://TU_IP:3000`` en el navegador e iniciar sesión con
-``admin`` o ``admin@localhost``.
+Abrir ``http://192.168.123.100:3000`` en el navegador e iniciar sesión con
+``admin`` / ``r00tme``.
 
 ----------------------------------------------------------
 6. Configuración de Semaphore UI (interfaz web)
@@ -450,6 +492,8 @@ Ejecutar en Semaphore y observar ``changed=1`` o ``changed=2``.
 | Contraseña SSH prohibida para ``ansible``          | Obligatorio | Solo clave pública              |
 +----------------------------------------------------+-----------+-----------------------------------+
 | Clave SSH en archivo JSON (modo File)              | Obligatorio | No en base de datos             |
++----------------------------------------------------+-----------+-----------------------------------+
+| ``SEMAPHORE_DB_PATH`` correctamente escrita        | Obligatorio | Evitar bucle de reinicio        |
 +----------------------------------------------------+-----------+-----------------------------------+
 | ``ansible-vault`` para secretos                    | Obligatorio | No texto plano en Git           |
 +----------------------------------------------------+-----------+-----------------------------------+
